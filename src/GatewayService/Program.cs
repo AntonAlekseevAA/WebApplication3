@@ -1,0 +1,280 @@
+using GatewayService;
+using GatewayService.Data;
+using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.EntityFrameworkCore;
+using OpenTelemetry.Metrics;
+using OrderService.Contracts;
+using Refit;
+using Serilog;
+using System.Diagnostics;
+using System.Text.Json;
+
+namespace WebApplication4
+{
+    public partial class Program
+    {
+        public static async Task Main(string[] args)
+        {
+            var builder = WebApplication.CreateBuilder(args);
+
+            builder.Host.UseSerilog((context, configuration) => configuration
+            .ReadFrom.Configuration(context.Configuration)
+            .Enrich.FromLogContext()
+            .WriteTo.Console(outputTemplate:
+                "[{Timestamp:HH:mm:ss} {Level:u3}] [{TraceId}] {Message:lj}{NewLine}{Exception}"));
+
+            builder.Services.AddRefitClient<IMlServiceApi>()
+                .ConfigureHttpClient(client =>
+                {
+                    client.BaseAddress = new Uri(builder.Configuration["Services:MlServiceUrl"] ?? "http://localhost:8080");
+                    client.Timeout = TimeSpan.FromSeconds(10);
+                })
+                .AddStandardResilienceHandler();
+            builder.Services.AddRefitClient<IOrderServiceApi>()
+                .ConfigureHttpClient(client =>
+                {
+                    client.BaseAddress = new Uri(builder.Configuration["Services:OrderServiceUrl"] ?? "http://localhost:5052");
+                    client.Timeout = TimeSpan.FromSeconds(10);
+                })
+                .AddStandardResilienceHandler();
+
+            builder.Services.AddSingleton<BatchingClassifierService>();
+            builder.Services.AddHostedService(sp => sp.GetRequiredService<BatchingClassifierService>());
+            builder.Services.AddScoped<IIntakeService, IntakeService>();
+
+            builder.Services.AddDbContext<GatewayDbContext>(opts =>
+                opts.UseNpgsql(builder.Configuration.GetConnectionString("DefaultConnection")));
+            builder.Services.AddHostedService<IntakeOutboxProcessorJob>();
+
+            builder.Services.AddSingleton<GatewayMetrics>();
+
+            builder.Services.AddOpenTelemetry()
+            .WithMetrics(metrics => metrics
+                .AddAspNetCoreInstrumentation()
+                .AddHttpClientInstrumentation()
+                .AddMeter(GatewayMetrics.MeterName)
+                .AddPrometheusExporter());
+
+
+            // Add services to the container.
+
+            builder.Services.AddControllers();
+            // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
+            builder.Services.AddOpenApi();
+
+            var app = builder.Build();
+
+            app.UseSerilogRequestLogging();
+            app.MapPrometheusScrapingEndpoint(); // Отдаёт все метрики по GET /metrics
+
+            using (var scope = app.Services.CreateScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<GatewayDbContext>();
+                await db.Database.MigrateAsync();
+            }
+
+            app.MapPost("/classify", async (ClassifyRequest req,
+                                            GatewayDbContext dbContext,
+                                            CancellationToken ct) =>
+            {
+                if (string.IsNullOrWhiteSpace(req.Text))
+                    return Results.BadRequest("Текст не может быть пустым");
+
+                var now = DateTime.UtcNow;
+                var intakeId = Guid.CreateVersion7();
+                var traceId = Activity.Current?.Id ?? string.Empty;
+
+                var intakeRequest = new IntakeRequest(intakeId, req.Text, now);
+                var outboxEvent = new RawRequestReceivedEvent(intakeId, req.Text);
+
+                var outboxMessage = new OutboxMessage(
+                    id: Guid.CreateVersion7(),
+                    type: nameof(RawRequestReceivedEvent),
+                    payload: JsonSerializer.Serialize(outboxEvent),
+                    createdAtUtc: now,
+                    traceId: traceId,
+                    idempotencyKey: intakeId);
+
+                dbContext.IntakeRequests.Add(intakeRequest);
+                dbContext.OutboxMessages.Add(outboxMessage);
+                await dbContext.SaveChangesAsync(ct);
+
+                return Results.Accepted($"/intake/{intakeId}", new
+                {
+                    IntakeId = intakeId,
+                    Status = intakeRequest.Status.ToString()
+                });
+            });
+
+            app.MapPost("/classify/batch", async (PythonBatchRequest req,
+                                                  GatewayDbContext dbContext,
+                                                  CancellationToken ct) =>
+            {
+                if (req.Texts is null || req.Texts.Count == 0)
+                    return Results.BadRequest("Список текстов пуст");
+
+                var now = DateTime.UtcNow;
+                var traceId = Activity.Current?.Id ?? string.Empty;
+                var createdIds = new List<Guid>(req.Texts.Count);
+
+                foreach (var text in req.Texts.Where(t => !string.IsNullOrWhiteSpace(t)))
+                {
+                    var intakeId = Guid.CreateVersion7();
+                    createdIds.Add(intakeId);
+
+                    dbContext.IntakeRequests.Add(new IntakeRequest(intakeId, text, now));
+                    dbContext.OutboxMessages.Add(new OutboxMessage(
+                        id: Guid.CreateVersion7(),
+                        type: nameof(RawRequestReceivedEvent),
+                        payload: JsonSerializer.Serialize(new RawRequestReceivedEvent(intakeId, text)),
+                        createdAtUtc: now,
+                        traceId: traceId,
+                        idempotencyKey: intakeId));
+                }
+
+                // Вся пачка сохраняется в одной транзакции!
+                await dbContext.SaveChangesAsync(ct);
+
+                return Results.Accepted(value: new
+                {
+                    TotalAccepted = createdIds.Count,
+                    Status = nameof(IntakeStatus.PendingClassification),
+                    IntakeIds = createdIds
+                });
+            });
+
+            // 3. Проверка статуса конкретной заявки (поллинг клиентом после 202 Accepted)
+            app.MapGet("/intake/{id:guid}", async (
+                Guid id,
+                GatewayDbContext dbContext,
+                CancellationToken ct) =>
+            {
+                var intake = await dbContext.IntakeRequests
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(x => x.Id == id, ct);
+
+                if (intake is null)
+                    return Results.NotFound();
+
+                return Results.Ok(new
+                {
+                    intake.Id,
+                    Status = intake.Status.ToString(),
+                    intake.Category,
+                    intake.Confidence,
+                    intake.OrderId,
+                    intake.Error,
+                    intake.CreatedAtUtc,
+                    intake.ProcessedAtUtc
+                });
+            });
+
+            // for load testing
+            app.MapPost("/intake/sync", async (
+                ClassifyRequest req,
+                IIntakeService intakeService,
+                CancellationToken ct) =>
+            {
+                var result = await intakeService.ProcessSingleAsync(Guid.CreateVersion7(), req.Text, ct);
+                return Results.Ok(result);
+            });
+
+            // 1. Очередь заявок на ручную проверку (или фильтр по любому статусу)
+            app.MapGet("/intake", async (
+                IntakeStatus? status,
+                int? limit,
+                GatewayDbContext dbContext,
+                CancellationToken ct) =>
+            {
+                var query = dbContext.IntakeRequests.AsNoTracking();
+
+                if (status is not null)
+                    query = query.Where(x => x.Status == status);
+
+                var items = await query
+                    .OrderBy(x => x.CreatedAtUtc)
+                    .Take(Math.Clamp(limit ?? 50, 1, 200))
+                    .Select(x => new
+                    {
+                        x.Id,
+                        x.Text,
+                        Status = x.Status.ToString(),
+                        x.Category,
+                        x.Confidence,
+                        x.OrderId,
+                        x.CreatedAtUtc
+                    })
+                    .ToListAsync(ct);
+
+                return Results.Ok(items);
+            });
+
+            // 2. Решение оператора по заявке в статусе ManualReview
+            app.MapPost("/intake/{id:guid}/resolve", async (
+                Guid id,
+                ResolveIntakeRequest req,
+                GatewayDbContext dbContext,
+                GatewayMetrics metrics,
+                CancellationToken ct) =>
+            {
+                var intake = await dbContext.IntakeRequests.FirstOrDefaultAsync(x => x.Id == id, ct);
+                if (intake is null)
+                    return Results.NotFound();
+
+                // Защита от двойного клика / параллельной обработки двумя операторами
+                if (intake.Status != IntakeStatus.ManualReview)
+                    return Results.Conflict($"Заявка уже обработана (текущий статус: {intake.Status}).");
+
+                metrics.RecordManualReviewResolved(req.Approve);
+
+                if (!req.Approve)
+                {
+                    intake.RejectManually();
+                    await dbContext.SaveChangesAsync(ct);
+                    return Results.Ok(new { intake.Id, Status = intake.Status.ToString() });
+                }
+
+                var finalCategory = string.IsNullOrWhiteSpace(req.Category)
+                    ? (intake.Category ?? "Задача")
+                    : req.Category;
+
+                intake.ApproveManually(finalCategory);
+
+                var outboxMessage = new OutboxMessage(
+                    id: Guid.CreateVersion7(),
+                    type: nameof(ManualReviewApprovedEvent),
+                    payload: JsonSerializer.Serialize(new ManualReviewApprovedEvent(intake.Id, intake.Text, finalCategory)),
+                    createdAtUtc: DateTime.UtcNow,
+                    traceId: Activity.Current?.Id ?? string.Empty,
+                    idempotencyKey: intake.Id);
+
+                dbContext.OutboxMessages.Add(outboxMessage);
+                await dbContext.SaveChangesAsync(ct);
+
+                return Results.Accepted($"/intake/{intake.Id}", new
+                {
+                    IntakeId = intake.Id,
+                    Status = intake.Status.ToString(),
+                    Category = finalCategory
+                });
+            });
+
+            // Configure the HTTP request pipeline.
+            if (app.Environment.IsDevelopment())
+            {
+                app.MapOpenApi();
+            }
+
+            app.UseHttpsRedirection();
+
+            app.UseAuthorization();
+
+
+            app.MapControllers();
+
+            app.Run();
+        }
+    }
+}
+
+public partial class Program { }

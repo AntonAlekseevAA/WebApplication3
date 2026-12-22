@@ -1,0 +1,61 @@
+﻿using GatewayService.Data;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Testcontainers.PostgreSql;
+using WireMock.Server;
+
+namespace GatewayService.IntegrationTests;
+
+public sealed class GatewayWebApplicationFactory : WebApplicationFactory<Program>, IAsyncLifetime
+{
+    private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder()
+        .WithImage("postgres:16-alpine")
+        .WithDatabase("gateway_test_db")
+        .WithUsername("postgres")
+        .WithPassword("postgres")
+        .Build();
+
+    public WireMockServer MlServiceMock { get; private set; } = null!;
+    public WireMockServer OrderServiceMock { get; private set; } = null!;
+
+    public async Task InitializeAsync()
+    {
+        await _postgres.StartAsync();
+
+        MlServiceMock = WireMockServer.Start();
+        OrderServiceMock = WireMockServer.Start();
+
+        // Применяем миграции к чистой БД в контейнере
+        using var scope = Services.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<GatewayDbContext>();
+        await dbContext.Database.MigrateAsync();
+    }
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        builder.ConfigureAppConfiguration((_, config) =>
+        {
+            // ВАЖНО: подставь точные имена ключей из твоего appsettings.json!
+            config.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:DefaultConnection"] = _postgres.GetConnectionString(),
+                ["Services:MlServiceUrl"] = MlServiceMock.Url,
+                ["Services:OrderServiceUrl"] = OrderServiceMock.Url
+            });
+        });
+    }
+
+    public new async Task DisposeAsync()
+    {
+        MlServiceMock?.Stop();
+        MlServiceMock?.Dispose();
+        OrderServiceMock?.Stop();
+        OrderServiceMock?.Dispose();
+
+        await _postgres.DisposeAsync();
+        await base.DisposeAsync();
+    }
+}

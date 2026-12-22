@@ -1,0 +1,10 @@
+venv/
+.venv/
+pycache/
+*.pyc
+my_model/
+train.csv
+test.csv
+uncertain_cases.csv
+export_onnx.py
+.git/
