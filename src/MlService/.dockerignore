@@ -8,3 +8,5 @@ test.csv
 uncertain_cases.csv
 export_onnx.py
 .git/
+*.onnx
+__pycache__/

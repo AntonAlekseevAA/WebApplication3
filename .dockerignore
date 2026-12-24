@@ -1,0 +1,38 @@
+# Git и документация
+.git
+.gitignore
+.github
+docs/
+README.md
+*.md
+
+# IDE и локальные настройки
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.sln.docstates
+
+# Артефакты сборки .NET (КРИТИЧНО: иначе локальные Windows-сборки затрут Linux-сборку в контейнере!)
+**/bin/
+**/obj/
+**/out/
+TestResults/
+*.nupkg
+
+# Python и кэши
+**/__pycache__/
+**/*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Тяжёлые ML-модели и локальные логи (модель качается или монтируется через volume)
+*.onnx
+ml_models/
+data/
+
+# Локальные Docker-файлы
+docker-compose*.yml
+.dockerignore

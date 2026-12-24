@@ -2,6 +2,7 @@ import csv
 import datetime
 import os
 import threading
+import urllib.request
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import List, Dict
@@ -14,7 +15,7 @@ from pydantic import BaseModel, Field
 from tokenizers import Tokenizer
 
 # --- Конфигурация ---
-ONNX_MODEL_PATH = "./my_model_onnx"
+TOKENIZER_DIR = "./my_model_onnx"
 CONFIDENCE_THRESHOLD = 0.80
 MAX_LENGTH = 128  # Для коротких фраз этого с запасом, ускорит инференс
 UNCERTAIN_LOG_PATH = "./uncertain_cases.csv"
@@ -72,20 +73,30 @@ def log_uncertain_predictions(predictions: List["PredictResponse"]):
 # --- Жизненный цикл приложения (Lifespan) ---
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    print(f"[INFO] Загрузка ONNX-модели из {ONNX_MODEL_PATH} на CPUExecutionProvider...")
+    print(f"[INFO] Загрузка Tokenizer из {TOKENIZER_DIR}")
 
     # 2. Загружаем токенизатор и модель один раз при старте
-    # tokenizer = AutoTokenizer.from_pretrained(ONNX_MODEL_PATH)
-    tokenizer = Tokenizer.from_file(ONNX_MODEL_PATH + "/tokenizer.json")
+    tokenizer = Tokenizer.from_file(TOKENIZER_DIR + "/tokenizer.json")
     tokenizer.enable_truncation(max_length=128)
     tokenizer.enable_padding(length=128, pad_id=0, pad_type_id=0, pad_token="[PAD]", direction="right")
-    # model = ORTModelForSequenceClassification.from_pretrained(
-      #   ONNX_MODEL_PATH,
-        # provider="CPUExecutionProvider"
-    # )
 
+    MODEL_PATH = Path(os.getenv("MODEL_PATH", "model.onnx"))
+    MODEL_URL = os.getenv(
+        "MODEL_URL",
+        "https://github.com/AntonAlekseevAA/WebApplication3/releases/download/v1.0-model/model.onnx"
+    )
+
+    def ensure_model_exists() -> None:
+        if MODEL_PATH.exists():
+            return
+        print(f"Downloading ONNX model from {MODEL_URL}...")
+        MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+        urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
+        print(f"Model saved to {MODEL_PATH} ({MODEL_PATH.stat().st_size / 1024 / 1024:.1f} MB)")
+
+    ensure_model_exists()
     session = ort.InferenceSession(
-        str(Path(ONNX_MODEL_PATH) / "model.onnx"),
+        str(Path(MODEL_PATH)),
         providers=["CPUExecutionProvider"]
     )
     ml_models["session"] = session
@@ -144,17 +155,6 @@ def run_inference(texts: List[str]) -> List[PredictResponse]:
     outputs = session.run(None, onnx_input)
     logits = outputs[0]
     probs = softmax(logits)
-
-    # Токенизация батча с выравниванием длины (padding) и обрезкой (truncation)
-    # inputs = tokenizer(
-      #  texts,
-       # padding=True,
-        # truncation=True,
-        # max_length=MAX_LENGTH,
-        # return_tensors="np"
-    # )
-    # outputs = model(**inputs)
-    # probs = softmax(outputs.logits)
 
     results = []
     for text, prob_row in zip(texts, probs.tolist()):
