@@ -1,0 +1,29 @@
+@WebApplication3_HostAddress = http://localhost:5052
+#@WebApplication3_HostAddress = http://localhost:8080
+
+GET {{WebApplication3_HostAddress}}/orders/
+Accept: application/json
+
+###
+
+POST {{WebApplication3_HostAddress}}/orders/
+Content-Type: application/json
+Accept: application/json
+
+{
+  "userId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+  "productId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+  "quantity": 3,
+  "IdempotencyKey": "a7f3c9b2-4d1e-4b8a-9c0d-2e1f3a4b5c6d"
+}
+
+### Создание заказа — ошибка валидации (quantity = 0)
+POST {{WebApplication3_HostAddress}}/orders/
+Content-Type: application/json
+Accept: application/json
+
+{
+  "userId": "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+  "productId": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+  "quantity": 0
+}

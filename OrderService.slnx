@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/src/" />
+  <Folder Name="/src/tests/">
+    <Project Path="src/tests/GatewayService.IntegrationTests/GatewayService.IntegrationTests.csproj" />
+    <Project Path="src/tests/LoadTests/LoadTests.csproj" />
+  </Folder>
+  <Project Path="src/GatewayService/GatewayService.csproj" />
+  <Project Path="src/OrderService.Api/OrderService.Api.csproj" />
+  <Project Path="src/OrderService.Application/OrderService.Application.csproj" />
+  <Project Path="src/OrderService.Contracts/OrderService.Contracts.csproj" />
+  <Project Path="src/OrderService.Domain/OrderService.Domain.csproj" />
+  <Project Path="src/OrderService.Infrastructure/OrderService.Infrastructure.csproj" />
+  <Project Path="src/OrderService.Tests/OrderService.Tests.csproj" />
+</Solution>
