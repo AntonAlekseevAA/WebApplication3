@@ -283,6 +283,61 @@ public sealed class IntakePipelineTests : IClassFixture<GatewayWebApplicationFac
         Assert.Equal(idempotencyKey, intakeRequest.IdempotencyKey);
     }
 
+    [Fact]
+    public async Task OrderStatusChangedEvent_WhenPublishedTwice_ShouldUpdateIntakeToCompletedIdempotently()
+    {
+        // Arrange: создаём заявку и ждём, пока воркер переведёт её в статус Created
+        var expectedOrderId = Guid.CreateVersion7();
+        var text = "Настроить алерты в Grafana";
+
+        SetupMlMock(text, labelName: "Задача", confidence: 0.95, labelId: 0);
+
+        _factory.OrderServiceMock
+            .Given(Request.Create().WithPath("/orders").UsingPost())
+            .RespondWith(Response.Create()
+                .WithStatusCode(HttpStatusCode.Created)
+                .WithBodyAsJson(new { orderId = expectedOrderId }));
+
+        var postResponse = await PostClassifyAsync(text);
+        var acceptedBody = await postResponse.Content.ReadFromJsonAsync<AcceptedIntakeDto>();
+        var createdState = await WaitForFinalStatusAsync(acceptedBody!.IntakeId, TimeSpan.FromSeconds(10));
+        Assert.Equal("Created", createdState.Status);
+
+        var harness = _factory.Services.GetRequiredService<MassTransit.Testing.ITestHarness>();
+
+        var statusChangedEvent = new OrderService.Contracts.OrderStatusChangedEvent(
+            Guid.CreateVersion7(),
+            expectedOrderId,
+            acceptedBody.IntakeId,
+            "Completed",
+            null,
+            DateTime.UtcNow);
+
+        // Act: публикуем событие дважды (имитация at-least-once доставки из RabbitMQ)
+        await harness.Bus.Publish(statusChangedEvent);
+        await harness.Bus.Publish(statusChangedEvent);
+
+        // Ждём обновления статуса в БД до Completed (работает независимо от порядка запуска тестов)
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        IntakeStatusDto? completedState = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            var resp = await _client.GetAsync($"/intake/{acceptedBody.IntakeId}");
+            completedState = await resp.Content.ReadFromJsonAsync<IntakeStatusDto>();
+            if (completedState?.Status == "Completed")
+                break;
+            await Task.Delay(100);
+        }
+
+        // Assert: проверяем, что сообщение было именно для этого IntakeId и статус стал Completed
+        Assert.True(await harness.Consumed.Any<OrderService.Contracts.OrderStatusChangedEvent>(
+            x => x.Context.Message.IntakeId == acceptedBody.IntakeId));
+
+        Assert.NotNull(completedState);
+        Assert.Equal("Completed", completedState.Status);
+        Assert.Equal(expectedOrderId, completedState.OrderId);
+    }
+
     private Task<HttpResponseMessage> PostClassifyAsync(string text, string? idempotencyKey = null)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, "/classify")

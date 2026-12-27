@@ -1,4 +1,5 @@
 ﻿using GatewayService.Data;
+using MassTransit;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
@@ -38,13 +39,17 @@ public sealed class GatewayWebApplicationFactory : WebApplicationFactory<Program
     {
         builder.ConfigureAppConfiguration((_, config) =>
         {
-            // ВАЖНО: подставь точные имена ключей из твоего appsettings.json!
             config.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:DefaultConnection"] = _postgres.GetConnectionString(),
                 ["Services:MlServiceUrl"] = MlServiceMock.Url,
                 ["Services:OrderServiceUrl"] = OrderServiceMock.Url
             });
+        });
+
+        builder.ConfigureServices(services =>
+        {
+            services.AddMassTransitTestHarness();
         });
     }
 
