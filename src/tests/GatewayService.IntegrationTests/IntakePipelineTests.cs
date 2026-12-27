@@ -1,8 +1,8 @@
 ﻿using GatewayService.Data;
-using Microsoft.AspNetCore.Components;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 using WireMock.RequestBuilders;
 using WireMock.ResponseBuilders;
@@ -40,7 +40,7 @@ public sealed class IntakePipelineTests : IClassFixture<GatewayWebApplicationFac
         var expectedOrderId = Guid.NewGuid();
         var text = "Срочно починить выгрузку отчётов в Excel";
 
-        SetupMlMock(text, labelName: "Задача", confidence: 0.95, labelId:0);
+        SetupMlMock(text, labelName: "Задача", confidence: 0.95, labelId: 0);
 
         _factory.OrderServiceMock
             .Given(Request.Create().WithPath("/orders").UsingPost())
@@ -49,7 +49,7 @@ public sealed class IntakePipelineTests : IClassFixture<GatewayWebApplicationFac
                 .WithBodyAsJson(new { orderId = expectedOrderId }));
 
         // Act
-        var postResponse = await _client.PostAsJsonAsync("/classify", new { Text = text });
+        var postResponse = await PostClassifyAsync(text);
         Assert.Equal(HttpStatusCode.Accepted, postResponse.StatusCode);
 
         var acceptedBody = await postResponse.Content.ReadFromJsonAsync<AcceptedIntakeDto>();
@@ -79,7 +79,7 @@ public sealed class IntakePipelineTests : IClassFixture<GatewayWebApplicationFac
         SetupMlMock(text, labelName, confidence, labelId: labelId);
 
         // Act
-        var postResponse = await _client.PostAsJsonAsync("/classify", new { Text = text });
+        var postResponse = await PostClassifyAsync(text);
         var acceptedBody = await postResponse.Content.ReadFromJsonAsync<AcceptedIntakeDto>();
 
         var finalState = await WaitForFinalStatusAsync(acceptedBody!.IntakeId, TimeSpan.FromSeconds(10));
@@ -107,7 +107,7 @@ public sealed class IntakePipelineTests : IClassFixture<GatewayWebApplicationFac
                 .WithBodyAsJson(new { orderId = expectedOrderId }));
 
         // Act
-        var postResponse = await _client.PostAsJsonAsync("/classify", new { Text = text });
+        var postResponse = await PostClassifyAsync(text);
         var acceptedBody = await postResponse.Content.ReadFromJsonAsync<AcceptedIntakeDto>();
 
         var state = await WaitForFinalStatusAsync(acceptedBody!.IntakeId, TimeSpan.FromSeconds(10));
@@ -164,7 +164,7 @@ public sealed class IntakePipelineTests : IClassFixture<GatewayWebApplicationFac
                 .WithBodyAsJson(new { orderId = expectedOrderId }));
 
         // Act
-        var postResponse = await _client.PostAsJsonAsync("/classify", new { Text = text });
+        var postResponse = await PostClassifyAsync(text);
         var acceptedBody = await postResponse.Content.ReadFromJsonAsync<AcceptedIntakeDto>();
 
         var finalState = await WaitForFinalStatusAsync(acceptedBody!.IntakeId, TimeSpan.FromSeconds(10));
@@ -187,12 +187,12 @@ public sealed class IntakePipelineTests : IClassFixture<GatewayWebApplicationFac
     {
         var items = new[]
         {
-        (Text: "Задача 1: обновить сертификаты", LabelId: 0, LabelName: "Задача", Confidence: 0.95, ExpectedStatus: "Created"),
-        (Text: "Спам 1: казино онлайн", LabelId: 2, LabelName: "Спам/Шум", Confidence: 0.96, ExpectedStatus: "RejectedAsSpam"),
-        (Text: "Задача 2: настроить бэкапы", LabelId: 0, LabelName: "Задача", Confidence: 0.91, ExpectedStatus: "Created"),
-        (Text: "Непонятно 1: хм", LabelId: 2, LabelName: "Спам/Шум", Confidence: 0.65, ExpectedStatus: "ManualReview"),
-        (Text: "Задача 3: добавить логи", LabelId: 0, LabelName: "Задача", Confidence: 0.94, ExpectedStatus: "Created")
-    };
+            (Text: "Задача 1: обновить сертификаты", LabelId: 0, LabelName: "Задача", Confidence: 0.95, ExpectedStatus: "Created"),
+            (Text: "Спам 1: казино онлайн", LabelId: 2, LabelName: "Спам/Шум", Confidence: 0.96, ExpectedStatus: "RejectedAsSpam"),
+            (Text: "Задача 2: настроить бэкапы", LabelId: 0, LabelName: "Задача", Confidence: 0.91, ExpectedStatus: "Created"),
+            (Text: "Непонятно 1: хм", LabelId: 2, LabelName: "Спам/Шум", Confidence: 0.65, ExpectedStatus: "ManualReview"),
+            (Text: "Задача 3: добавить логи", LabelId: 0, LabelName: "Задача", Confidence: 0.94, ExpectedStatus: "Created")
+        };
 
         _factory.MlServiceMock
             .Given(Request.Create().WithPath("/predict_batch").UsingPost())
@@ -227,10 +227,7 @@ public sealed class IntakePipelineTests : IClassFixture<GatewayWebApplicationFac
                 .WithBody(_ => JsonSerializer.Serialize(new { orderId = Guid.NewGuid() })));
 
         // Act
-        var postResponse = await _client.PostAsJsonAsync("/classify/batch", new
-        {
-            Texts = items.Select(x => x.Text).ToList()
-        });
+        var postResponse = await PostClassifyBatchAsync(items.Select(x => x.Text).ToList());
         Assert.Equal(HttpStatusCode.Accepted, postResponse.StatusCode);
 
         var batchResult = await postResponse.Content.ReadFromJsonAsync<AcceptedBatchDto>();
@@ -263,20 +260,11 @@ public sealed class IntakePipelineTests : IClassFixture<GatewayWebApplicationFac
                 .WithBodyAsJson(new { orderId = expectedOrderId }));
 
         var idempotencyKey = Guid.CreateVersion7().ToString();
-        _client.DefaultRequestHeaders.Add("Idempotency-Key", idempotencyKey);
         const int requestsCount = 10;
 
         // Act: создаём 10 отдельных параллельных запросов с одним заголовком
         var postTasks = Enumerable.Range(0, requestsCount)
-            .Select(_ =>
-            {
-                var request = new HttpRequestMessage(HttpMethod.Post, "/classify")
-                {
-                    Content = JsonContent.Create(new { Text = text })
-                };
-                request.Headers.Add("Idempotency-Key", idempotencyKey);
-                return _client.SendAsync(request);
-            });
+            .Select(_ => PostClassifyAsync(text, idempotencyKey));
 
         var postResponses = await Task.WhenAll(postTasks);
 
@@ -288,13 +276,31 @@ public sealed class IntakePipelineTests : IClassFixture<GatewayWebApplicationFac
 
         Assert.All(acceptedBodies, a => Assert.Equal(acceptedBodies[0]!.IntakeId, a!.IntakeId));
 
-        // Assert
-
-        // Проверяем в БД, что OutboxMessage зафиксировал 1 ретрай
+        // Assert: проверяем в БД, что сохранилась ровно 1 заявка с указанным ключом
         using var scope = _factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<GatewayDbContext>();
         var intakeRequest = await db.IntakeRequests.SingleAsync();
         Assert.Equal(idempotencyKey, intakeRequest.IdempotencyKey);
+    }
+
+    private Task<HttpResponseMessage> PostClassifyAsync(string text, string? idempotencyKey = null)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, "/classify")
+        {
+            Content = JsonContent.Create(new { Text = text })
+        };
+        request.Headers.Add("Idempotency-Key", idempotencyKey ?? Guid.CreateVersion7().ToString());
+        return _client.SendAsync(request);
+    }
+
+    private Task<HttpResponseMessage> PostClassifyBatchAsync(IReadOnlyList<string> texts, string? idempotencyKey = null)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, "/classify/batch")
+        {
+            Content = JsonContent.Create(new { Texts = texts })
+        };
+        request.Headers.Add("Idempotency-Key", idempotencyKey ?? Guid.CreateVersion7().ToString());
+        return _client.SendAsync(request);
     }
 
     private async Task<IntakeStatusDto> WaitForFinalStatusAsync(Guid intakeId, TimeSpan timeout)

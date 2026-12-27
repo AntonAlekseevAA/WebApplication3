@@ -24,26 +24,35 @@ flowchart LR
 ```
 
 
-Основные компоненты:
+* Основные компоненты:
 
-• GatewayService (.NET 10, Minimal API, EF Core): точка входа для одиночных (/classify) и пакетных (/classify/batch) заявок. Обеспечивает атомарное сохранение в PostgreSQL и фоновую обработку через паттерн Transactional Outbox.
-• ML Inference Worker (Python, ONNX Runtime): классифицирует входящий текст (Task, Idea, Spam) с динамическим батчированием запросов (BatchingClassifierService) для максимальной утилизации CPU.
-• OrderService (.NET 10, MassTransit, RabbitMQ): сервис создания и обработки заказов, изолированный от сбоев приёма.
+    • GatewayService (.NET 10, Minimal API, EF Core): точка входа для одиночных (/classify) и пакетных (/classify/batch) заявок. Обеспечивает атомарное сохранение в PostgreSQL и фоновую обработку через паттерн Transactional Outbox.
 
-Ключевые инженерные решения
+    • ML Inference Worker (Python, ONNX Runtime): классифицирует входящий текст (Task, Idea, Spam) с динамическим батчированием запросов (BatchingClassifierService) для максимальной утилизации CPU.
 
-• Двухуровневая идемпотентность (Idempotency-Key):
+    • OrderService (.NET 10, MassTransit, RabbitMQ): сервис создания и обработки заказов, изолированный от сбоев приёма.
+
+* Ключевые инженерные решения
+
+    • Двухуровневая идемпотентность (Idempotency-Key):
+
 	• Внешний уровень (Client -> GatewayService): поддержка HTTP-заголовка Idempotency-Key (включая детерминированные ключи {key}:{index} для батчей) с частичным уникальным индексом в PostgreSQL (SqlState 23505) и защитой от параллельных гонок (race conditions).
+
 	• Внутренний уровень (Outbox -> OrderService): передача UUIDv7 ключа заявки при ретраях фонового воркера исключает создание дублей заказов.
-• Transactional Outbox: гарантирует, что ни одна принятая заявка не потеряется при временной недоступности ML-сервиса или OrderService.
-• Отказоустойчивость (Polly): настроены политики экспоненциальных повторов (Retry with Jitter), таймаутов и размыкания цепи (Circuit Breaker) для межсервисных вызовов.
-• Сквозная трассировка (OpenTelemetry + Seq): прокидывание TraceId через HTTP-заголовки, таблицу Outbox и сообщения брокера позволяет отследить полный жизненный цикл каждой заявки в едином дашборде.
 
-Производительность и тестирование
+    • Transactional Outbox: гарантирует, что ни одна принятая заявка не потеряется при временной недоступности ML-сервиса или OrderService.
 
-• Интеграционные тесты (xUnit + Testcontainers): полный прогон сценариев на реальных контейнерах PostgreSQL и RabbitMQ, включая тесты конкурентной отправки дубликатов (Task.WhenAll).
-• Нагрузочное тестирование (NBomber):
-	• Оптимизация конвейера (динамический батчинг ML + пулинг соединений + индексы БД) позволила достичь стабильной пропускной способности ~140 RPS при p95 latency < 160 мс на CPU без деградации и потерь сообщений.
+    • Отказоустойчивость (Polly): настроены политики экспоненциальных повторов (Retry with Jitter), таймаутов и размыкания цепи (Circuit Breaker) для межсервисных вызовов.
+
+    • Сквозная трассировка (OpenTelemetry + Seq): прокидывание TraceId через HTTP-заголовки, таблицу Outbox и сообщения брокера позволяет отследить полный жизненный цикл каждой заявки в едином дашборде.
+
+* Производительность и тестирование
+
+    • Интеграционные тесты (xUnit + Testcontainers): полный прогон сценариев на реальных контейнерах PostgreSQL и RabbitMQ, включая тесты конкурентной отправки дубликатов (Task.WhenAll).
+    
+    • Нагрузочное тестирование (NBomber):
+	
+    • Оптимизация конвейера (динамический батчинг ML + пулинг соединений + индексы БД) позволила достичь стабильной пропускной способности ~140 RPS при p95 latency < 160 мс на CPU без деградации и потерь сообщений.
 
 Быстрый запуск (Docker Compose)
 
@@ -56,7 +65,9 @@ cd WebApplication3
 ```bash
 docker compose up -d --build
 ```
+
 3. Доступные эндпоинты после запуска:
-    • GatewayService API & OpenAPI JSON: http://localhost:5000/openapi/v1.json
-    • Seq (логи и распределённые трассировки): http://localhost:5341
-    • RabbitMQ Management UI: http://localhost:15672
+
+   * **GatewayService API & OpenAPI JSON:** `http://localhost:5000/openapi/v1.json`
+   * **Seq (логи и распределённые трассировки):** `http://localhost:5341`
+   * **RabbitMQ Management UI:** `http://localhost:15672`
