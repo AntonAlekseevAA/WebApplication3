@@ -12,14 +12,17 @@
         public DateTime CreatedAtUtc { get; init; }
         public DateTime? ProcessedAtUtc { get; private set; }
 
+        public string? IdempotencyKey { get; private set; }
+
         private IntakeRequest() { }
 
-        public IntakeRequest(Guid id, string text, DateTime createdAtUtc)
+        public IntakeRequest(Guid id, string text, DateTime createdAtUtc, string? clientIdempotencyKey = null)
         {
             Id = id;
             Text = text;
             Status = IntakeStatus.PendingClassification;
             CreatedAtUtc = createdAtUtc;
+            IdempotencyKey = clientIdempotencyKey;
         }
 
         public void MarkAsCreated(string category, double confidence, Guid orderId)

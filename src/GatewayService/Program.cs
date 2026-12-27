@@ -1,6 +1,7 @@
 using GatewayService;
 using GatewayService.Data;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using OpenTelemetry.Metrics;
 using OrderService.Contracts;
@@ -74,17 +75,42 @@ namespace WebApplication4
             }
 
             app.MapPost("/classify", async (ClassifyRequest req,
+                                            [FromHeader(Name = "Idempotency-Key")] string? clientKey,
                                             GatewayDbContext dbContext,
                                             CancellationToken ct) =>
             {
                 if (string.IsNullOrWhiteSpace(req.Text))
                     return Results.BadRequest("Текст не может быть пустым");
 
+                var normalizedKey = string.IsNullOrWhiteSpace(clientKey) ? null : clientKey.Trim();
+                if (normalizedKey is { Length: > 128 })
+                    return Results.BadRequest("Idempotency-Key не должен превышать 128 символов");
+
+                // 1. Проверка последовательного дубля до записи в БД
+                if (normalizedKey is not null)
+                {
+                    var existing = await dbContext.IntakeRequests
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(x => x.IdempotencyKey == normalizedKey, ct);
+
+                    if (existing is not null)
+                    {
+                        return Results.Ok(new
+                        {
+                            IntakeId = existing.Id,
+                            Status = existing.Status.ToString()
+                        });
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(normalizedKey))
+                    return Results.BadRequest("Idempotency-key не задан");
+
                 var now = DateTime.UtcNow;
                 var intakeId = Guid.CreateVersion7();
                 var traceId = Activity.Current?.Id ?? string.Empty;
 
-                var intakeRequest = new IntakeRequest(intakeId, req.Text, now);
+                var intakeRequest = new IntakeRequest(intakeId, req.Text, now, normalizedKey);
                 var outboxEvent = new RawRequestReceivedEvent(intakeId, req.Text);
 
                 var outboxMessage = new OutboxMessage(
@@ -97,7 +123,25 @@ namespace WebApplication4
 
                 dbContext.IntakeRequests.Add(intakeRequest);
                 dbContext.OutboxMessages.Add(outboxMessage);
-                await dbContext.SaveChangesAsync(ct);
+
+                try
+                {
+                    await dbContext.SaveChangesAsync(ct);
+                }
+                catch (DbUpdateException ex) when (normalizedKey is not null
+                    && ex.InnerException is Npgsql.PostgresException { SqlState: "23505" })
+                {
+                    // 2. Защита от race condition при одновременных дублях
+                    var existing = await dbContext.IntakeRequests
+                        .AsNoTracking()
+                        .FirstAsync(x => x.IdempotencyKey == normalizedKey, ct);
+
+                    return Results.Ok(new
+                    {
+                        IntakeId = existing.Id,
+                        Status = existing.Status.ToString()
+                    });
+                }
 
                 return Results.Accepted($"/intake/{intakeId}", new
                 {
@@ -107,22 +151,51 @@ namespace WebApplication4
             });
 
             app.MapPost("/classify/batch", async (PythonBatchRequest req,
+                                                  [FromHeader(Name = "Idempotency-Key")] string? clientKey,
                                                   GatewayDbContext dbContext,
                                                   CancellationToken ct) =>
             {
                 if (req.Texts is null || req.Texts.Count == 0)
                     return Results.BadRequest("Список текстов пуст");
 
+                var normalizedKey = string.IsNullOrWhiteSpace(clientKey) ? null : clientKey.Trim();
+                if (normalizedKey is { Length: > 100 }) // оставляем запас под ":9999" (итого <= 128)
+                    return Results.BadRequest("Idempotency-Key не должен превышать 100 символов");
+
+                // 1. Проверяем, не приходил ли уже этот батч (ищем все записи с префиксом "{normalizedKey}:")
+                if (normalizedKey is not null)
+                {
+                    var prefix = $"{normalizedKey}:";
+                    var existingBatch = await dbContext.IntakeRequests
+                        .AsNoTracking()
+                        .Where(x => x.IdempotencyKey != null && x.IdempotencyKey.StartsWith(prefix))
+                        .OrderBy(x => x.Id) // Guid v7 сортируется строго в порядке создания!
+                        .ToListAsync(ct);
+
+                    if (existingBatch.Count > 0)
+                    {
+                        return Results.Ok(existingBatch.Select(x => new
+                        {
+                            IntakeId = x.Id,
+                            Status = x.Status.ToString()
+                        }));
+                    }
+                }
+
                 var now = DateTime.UtcNow;
                 var traceId = Activity.Current?.Id ?? string.Empty;
                 var createdIds = new List<Guid>(req.Texts.Count);
 
+                var index = 0;
                 foreach (var text in req.Texts.Where(t => !string.IsNullOrWhiteSpace(t)))
                 {
                     var intakeId = Guid.CreateVersion7();
                     createdIds.Add(intakeId);
 
-                    dbContext.IntakeRequests.Add(new IntakeRequest(intakeId, text, now));
+                    var itemKey = normalizedKey is null ? null : $"{normalizedKey}:{index}";
+                    index++;
+
+                    dbContext.IntakeRequests.Add(new IntakeRequest(intakeId, text, now, itemKey));
                     dbContext.OutboxMessages.Add(new OutboxMessage(
                         id: Guid.CreateVersion7(),
                         type: nameof(RawRequestReceivedEvent),
@@ -132,8 +205,23 @@ namespace WebApplication4
                         idempotencyKey: intakeId));
                 }
 
-                // Вся пачка сохраняется в одной транзакции!
-                await dbContext.SaveChangesAsync(ct);
+                try
+                {
+                    await dbContext.SaveChangesAsync(ct);
+                }
+                catch (DbUpdateException ex) when (normalizedKey is not null
+                    && ex.InnerException is Npgsql.PostgresException { SqlState: "23505" })
+                {
+                    var existing = await dbContext.IntakeRequests
+                        .AsNoTracking()
+                        .FirstAsync(x => x.IdempotencyKey == normalizedKey, ct);
+
+                    return Results.Ok(new
+                    {
+                        IntakeId = existing.Id,
+                        Status = existing.Status.ToString()
+                    });
+                }
 
                 return Results.Accepted(value: new
                 {
@@ -262,8 +350,9 @@ namespace WebApplication4
             // Configure the HTTP request pipeline.
             if (app.Environment.IsDevelopment())
             {
-                app.MapOpenApi();
             }
+
+            app.MapOpenApi();
 
             app.UseHttpsRedirection();
 

@@ -247,6 +247,56 @@ public sealed class IntakePipelineTests : IClassFixture<GatewayWebApplicationFac
         Assert.Equal(3, _factory.OrderServiceMock.LogEntries.Count());
     }
 
+    [Fact]
+    public async Task PostClassify_ShouldCreateOneItem_WithSameIdempotencyKey()
+    {
+        // Arrange
+        var expectedOrderId = Guid.NewGuid();
+        var text = "Добавить тёмную тему в личный кабинет";
+
+        SetupMlMock(text, labelName: "Идея", confidence: 0.91, labelId: 1);
+
+        _factory.OrderServiceMock
+            .Given(Request.Create().WithPath("/orders").UsingPost())
+            .RespondWith(Response.Create()
+                .WithStatusCode(HttpStatusCode.Created)
+                .WithBodyAsJson(new { orderId = expectedOrderId }));
+
+        var idempotencyKey = Guid.CreateVersion7().ToString();
+        _client.DefaultRequestHeaders.Add("Idempotency-Key", idempotencyKey);
+        const int requestsCount = 10;
+
+        // Act: создаём 10 отдельных параллельных запросов с одним заголовком
+        var postTasks = Enumerable.Range(0, requestsCount)
+            .Select(_ =>
+            {
+                var request = new HttpRequestMessage(HttpMethod.Post, "/classify")
+                {
+                    Content = JsonContent.Create(new { Text = text })
+                };
+                request.Headers.Add("Idempotency-Key", idempotencyKey);
+                return _client.SendAsync(request);
+            });
+
+        var postResponses = await Task.WhenAll(postTasks);
+
+        // Проверяем, что все 10 запросов завершились успешно (202 Accepted или 200 OK)
+        Assert.All(postResponses, r => Assert.True(r.IsSuccessStatusCode));
+
+        var acceptedBodies = await Task.WhenAll(postResponses
+            .Select(r => r.Content.ReadFromJsonAsync<AcceptedIntakeDto>()));
+
+        Assert.All(acceptedBodies, a => Assert.Equal(acceptedBodies[0]!.IntakeId, a!.IntakeId));
+
+        // Assert
+
+        // Проверяем в БД, что OutboxMessage зафиксировал 1 ретрай
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<GatewayDbContext>();
+        var intakeRequest = await db.IntakeRequests.SingleAsync();
+        Assert.Equal(idempotencyKey, intakeRequest.IdempotencyKey);
+    }
+
     private async Task<IntakeStatusDto> WaitForFinalStatusAsync(Guid intakeId, TimeSpan timeout)
     {
         var deadline = DateTime.UtcNow + timeout;
