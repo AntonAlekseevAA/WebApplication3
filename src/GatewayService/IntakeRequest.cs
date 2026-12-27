@@ -70,5 +70,17 @@
             Status = IntakeStatus.RejectedAsSpam;
             ProcessedAtUtc = DateTime.UtcNow;
         }
+
+        public void MarkOrderCompleted(Guid orderId)
+        {
+            OrderId = orderId;
+            Status = IntakeStatus.Completed;
+            ProcessedAtUtc = DateTime.UtcNow;
+        }
+
+        public void MarkOrderFailed(string reason)
+        {
+            Error = reason;
+        }
     }
 }

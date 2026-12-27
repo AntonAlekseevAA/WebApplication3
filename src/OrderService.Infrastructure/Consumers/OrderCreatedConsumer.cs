@@ -1,11 +1,12 @@
 ﻿using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using OrderService.Contracts;
 using OrderService.Domain.Entities;
 
 namespace OrderService.Infrastructure.Consumers
 {
-    public class OrderCreatedConsumer(AppDbContext dbContext, ILogger<OrderCreatedConsumer> logger) : IConsumer<OrderCreatedEvent>
+    public class OrderCreatedConsumer(AppDbContext dbContext, IPublishEndpoint publishEndpoint, ILogger<OrderCreatedConsumer> logger) : IConsumer<OrderCreatedEvent>
     {
         public async Task Consume(ConsumeContext<OrderCreatedEvent> context)
         {
@@ -39,6 +40,14 @@ namespace OrderService.Infrastructure.Consumers
                 await dbContext.SaveChangesAsync();
 
                 logger.LogInformation("Консьюмер успешно обработал заказ {OrderId}", context.Message.OrderId);
+
+                await publishEndpoint.Publish(new OrderStatusChangedEvent(
+                    Guid.CreateVersion7(),
+                    order.Id,
+                    idempotencyKey,
+                    "Completed",
+                    null,
+                    DateTime.UtcNow));
             }
         }
     }

@@ -59,12 +59,6 @@ namespace WebApplication3
                 opts.UsingRabbitMq((context, cfg) =>
                 {
                     cfg.Host(rabbitMqConnectionString);
-                    /*cfg.Host("orders-rabbitmq", "/", h =>
-                    {
-                        h.Username("guest");
-                        h.Password("guest");
-                    });*/
-
                     cfg.ConfigureEndpoints(context);
                 });
             });

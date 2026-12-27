@@ -1,5 +1,7 @@
 using GatewayService;
+using GatewayService.Consumers;
 using GatewayService.Data;
+using MassTransit;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -62,6 +64,20 @@ namespace WebApplication4
             builder.Services.AddControllers();
             // Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
             builder.Services.AddOpenApi();
+
+            builder.Services.AddMassTransit(x =>
+            {
+                x.AddConsumer<OrderStatusChangedConsumer>();
+
+                var rabbitMqConnectionString = builder.Configuration.GetConnectionString("RabbitMq")
+                    ?? throw new InvalidOperationException("Строка подключения RabbitMq не найдена");
+
+                x.UsingRabbitMq((context, cfg) =>
+                {
+                    cfg.Host(rabbitMqConnectionString);
+                    cfg.ConfigureEndpoints(context);
+                });
+            });
 
             var app = builder.Build();
 
