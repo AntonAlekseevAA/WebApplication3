@@ -107,6 +107,7 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: "http://aspire-dashboard:18889"
       OTEL_EXPORTER_OTLP_PROTOCOL: "grpc"
       OTEL_SERVICE_NAME: "GatewayService.Api"
+      Auth__Authority: "http://auth-service:8080"
     depends_on:
       postgres:
         condition: service_healthy
@@ -134,6 +135,40 @@ services:
     ports:
       - "18888:18888"
       - "4317:18889"
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    container_name: intake-keycloak
+    command: start-dev --import-realm
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_HOSTNAME: http://localhost:8080
+      KC_HTTP_ENABLED: "true"
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./infra/keycloak:/opt/keycloak/data/import
+
+  auth-service:
+    build:
+      context: .
+      dockerfile: src/AuthService/Dockerfile
+    container_name: intake-auth-service
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_HTTP_PORTS: "8080"
+      ConnectionStrings__AuthDb: "Host=postgres;Port=5432;Database=auth;Username=postgres;Password=postgres_password"
+      Keycloak__Authority: "http://localhost:8080/realms/intake-realm"
+      Keycloak__MetadataAddress: "http://keycloak:8080/realms/intake-realm/.well-known/openid-configuration"
+      Keycloak__InternalHost: "http://keycloak:8080"
+      Keycloak__ClientId: "openiddict-gateway"
+      Keycloak__ClientSecret: "openiddict-gateway-secret"
+    ports:
+      - "5050:8080"
+    depends_on:
+      - postgres
+      - keycloak
 
 volumes:
   postgres_data:

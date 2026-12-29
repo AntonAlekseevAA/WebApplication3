@@ -1,5 +1,7 @@
 <Solution>
-  <Folder Name="/src/" />
+  <Folder Name="/src/">
+    <Project Path="src/AuthService/AuthService.csproj" />
+  </Folder>
   <Folder Name="/src/tests/">
     <Project Path="src/tests/GatewayService.IntegrationTests/GatewayService.IntegrationTests.csproj" />
     <Project Path="src/tests/LoadTests/LoadTests.csproj" />

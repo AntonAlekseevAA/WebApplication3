@@ -1,16 +1,19 @@
 using GatewayService;
 using GatewayService.Consumers;
 using GatewayService.Data;
+using GatewayService.Serialization;
 using MassTransit;
-using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
 using OpenTelemetry.Metrics;
-using OrderService.Contracts;
+using ReactiveUI.Primitives.Extensions;
 using Refit;
 using Serilog;
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 
 namespace WebApplication4
 {
@@ -19,6 +22,35 @@ namespace WebApplication4
         public static async Task Main(string[] args)
         {
             var builder = WebApplication.CreateBuilder(args);
+
+            builder.Services.AddHttpContextAccessor();
+
+            var authAuthority = builder.Configuration["Auth:Authority"] ?? "http://auth-service:8080";
+
+            builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+                .AddJwtBearer(options =>
+                {
+                    options.Authority = authAuthority;
+                    options.RequireHttpsMetadata = false;
+                    options.MapInboundClaims = false;
+                    options.TokenValidationParameters = new TokenValidationParameters
+                    {
+                        ValidateAudience = false,
+                        ValidateIssuer = true,
+                        ValidIssuers =
+                        [
+                            "http://auth-service:8080/",
+                            "http://localhost:5050/"
+                        ],
+                        RoleClaimType = "role",
+                        NameClaimType = "name"
+                    };
+                    options.IncludeErrorDetails = true;
+                });
+
+            builder.Services.AddAuthorizationBuilder()
+                .AddPolicy("ManagerOnly", policy => policy.RequireRole("Manager"))
+                .AddPolicy("SystemCleanupOnly", policy => policy.RequireRole("SystemCleanup"));
 
             builder.Host.UseSerilog((context, configuration) => configuration
             .ReadFrom.Configuration(context.Configuration)
@@ -58,6 +90,23 @@ namespace WebApplication4
                 .AddMeter(GatewayMetrics.MeterName)
                 .AddPrometheusExporter());
 
+            builder.Services.AddSingleton<IJsonTypeInfoResolver>(sp =>
+            {
+                var httpContextAccessor = sp.GetRequiredService<IHttpContextAccessor>();
+                return new DefaultJsonTypeInfoResolver
+                {
+                    Modifiers = { ProtectedIntakeFieldModifier.CreateModifier(httpContextAccessor) }
+                };
+            });
+
+            builder.Services.AddOptions<Microsoft.AspNetCore.Http.Json.JsonOptions>()
+                .Configure<IHttpContextAccessor>((options, accessor) =>
+                {
+                    options.SerializerOptions.TypeInfoResolver = new DefaultJsonTypeInfoResolver
+                    {
+                        Modifiers = { ProtectedIntakeFieldModifier.CreateModifier(accessor) }
+                    };
+                });
 
             // Add services to the container.
 
@@ -80,6 +129,9 @@ namespace WebApplication4
             });
 
             var app = builder.Build();
+
+            app.UseAuthentication();
+            app.UseAuthorization();
 
             app.UseSerilogRequestLogging();
             app.MapPrometheusScrapingEndpoint(); // Отдаёт все метрики по GET /metrics
@@ -164,7 +216,7 @@ namespace WebApplication4
                     IntakeId = intakeId,
                     Status = intakeRequest.Status.ToString()
                 });
-            });
+            }).AllowAnonymous();
 
             app.MapPost("/classify/batch", async (PythonBatchRequest req,
                                                   [FromHeader(Name = "Idempotency-Key")] string? clientKey,
@@ -245,7 +297,7 @@ namespace WebApplication4
                     Status = nameof(IntakeStatus.PendingClassification),
                     IntakeIds = createdIds
                 });
-            });
+            }).AllowAnonymous();
 
             // 3. Проверка статуса конкретной заявки (поллинг клиентом после 202 Accepted)
             app.MapGet("/intake/{id:guid}", async (
@@ -260,18 +312,17 @@ namespace WebApplication4
                 if (intake is null)
                     return Results.NotFound();
 
-                return Results.Ok(new
-                {
+                return Results.Ok(new IntakeStatusResponse
+                (
                     intake.Id,
-                    Status = intake.Status.ToString(),
+                    intake.Status.ToString(),
                     intake.Category,
                     intake.Confidence,
                     intake.OrderId,
-                    intake.Error,
-                    intake.CreatedAtUtc,
-                    intake.ProcessedAtUtc
-                });
-            });
+                    intake.Error
+                ));
+            })
+                .AllowAnonymous();
 
             // for load testing
             app.MapPost("/intake/sync", async (
@@ -298,20 +349,19 @@ namespace WebApplication4
                 var items = await query
                     .OrderBy(x => x.CreatedAtUtc)
                     .Take(Math.Clamp(limit ?? 50, 1, 200))
-                    .Select(x => new
-                    {
+                    .Select(x => new IntakeStatusResponse
+                    (
                         x.Id,
-                        x.Text,
-                        Status = x.Status.ToString(),
+                        x.Status.ToString(),
                         x.Category,
                         x.Confidence,
                         x.OrderId,
-                        x.CreatedAtUtc
-                    })
+                        x.Error
+                    ))
                     .ToListAsync(ct);
 
                 return Results.Ok(items);
-            });
+            }).RequireAuthorization("ManagerOnly");
 
             // 2. Решение оператора по заявке в статусе ManualReview
             app.MapPost("/intake/{id:guid}/resolve", async (

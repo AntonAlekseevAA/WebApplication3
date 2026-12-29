@@ -1,0 +1,4 @@
+**/Migrations/*.Designer.cs
+**/bin/**
+**/obj/**
+**/*.onnx
