@@ -8,8 +8,8 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using OpenTelemetry.Metrics;
-using ReactiveUI.Primitives.Extensions;
 using Refit;
+using Scalar.AspNetCore;
 using Serilog;
 using System.Diagnostics;
 using System.Text.Json;
@@ -440,6 +440,7 @@ namespace WebApplication4
             }
 
             app.MapOpenApi();
+            app.MapScalarApiReference();
 
             app.UseHttpsRedirection();
 
