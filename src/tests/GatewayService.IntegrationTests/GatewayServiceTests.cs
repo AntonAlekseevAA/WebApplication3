@@ -1,4 +1,7 @@
-﻿using System.Net;
+﻿using GatewayService.Data;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using System.Net;
 using System.Text.Json;
 
 namespace GatewayService.IntegrationTests
@@ -12,7 +15,7 @@ namespace GatewayService.IntegrationTests
         [Fact]
         public async Task DeleteIdempotencyKeys_WithoutRole_Returns401()
         {
-            var client = _factory.CreateClient();
+            using var client = _factory.CreateClient();
 
             var response = await client.DeleteAsync("/admin/idempotency/expired");
 
@@ -22,7 +25,7 @@ namespace GatewayService.IntegrationTests
         [Fact]
         public async Task DeleteIdempotencyKeys_WithSystemCleanupRole_Returns200()
         {
-            var client = _factory.CreateClient().WithRole("SystemCleanup");
+            using var client = _factory.CreateClient().WithRole("SystemCleanup");
 
             var response = await client.DeleteAsync("/admin/idempotency/expired");
 
@@ -30,9 +33,9 @@ namespace GatewayService.IntegrationTests
         }
 
         [Fact]
-        public async Task DeleteIdempotencyKeys_WithManagerRole_Returns401()
+        public async Task DeleteIdempotencyKeys_WithManagerRole_Returns403()
         {
-            var client = _factory.CreateClient().WithRole("Manager");
+            using var client = _factory.CreateClient().WithRole("Manager");
 
             var response = await client.DeleteAsync("/admin/idempotency/expired");
 
@@ -40,16 +43,16 @@ namespace GatewayService.IntegrationTests
         }
 
         [Fact]
-        public async Task GetIntakeById_ShouldReturnsSubsetOfFields_WithAnonimousAccess()
+        public async Task GetIntakeById_ShouldReturnsSubsetOfFields_WithAnonymousAccess()
         {
-            var client = _factory.CreateClient();
+            using var client = _factory.CreateClient();
 
             const string intakeId = "11111111-1111-1111-1111-111111111111";
 
             var response = await client.GetAsync($"/intake/{intakeId}");
 
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             var item = document.Deserialize<IntakeStatusResponse>(JsonSerializerOptions.Web);
 
             Assert.False(document.RootElement.TryGetProperty("category", out var category));
@@ -65,14 +68,14 @@ namespace GatewayService.IntegrationTests
         [InlineData("Manager")]
         public async Task GetIntakeById_ShouldReturnsFullSetOfFields_WithAvailableRoles(string role)
         {
-            var client = _factory.CreateClient().WithRole(role);
+            using var client = _factory.CreateClient().WithRole(role);
 
             const string intakeId = "11111111-1111-1111-1111-111111111111";
 
             var response = await client.GetAsync($"/intake/{intakeId}");
 
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             var item = document.Deserialize<IntakeStatusResponse>(JsonSerializerOptions.Web);
 
             Assert.True(document.RootElement.TryGetProperty("category", out var category));
@@ -84,9 +87,9 @@ namespace GatewayService.IntegrationTests
         }
 
         [Fact]
-        public async Task GetIntake_WithAnonimousAccess_ShouldReturns401()
+        public async Task GetIntake_WithAnonymousAccess_ShouldReturns401()
         {
-            var client = _factory.CreateClient();
+            using var client = _factory.CreateClient();
 
             var response = await client.GetAsync("/intake");
 
@@ -96,7 +99,7 @@ namespace GatewayService.IntegrationTests
         [Fact]
         public async Task GetIntake_WithRoleUser_ShouldReturns403()
         {
-            var client = _factory.CreateClient().WithRole("User");
+            using var client = _factory.CreateClient().WithRole("User");
 
             var response = await client.GetAsync("/intake");
 
@@ -106,7 +109,7 @@ namespace GatewayService.IntegrationTests
         [Fact]
         public async Task GetIntake_WithRoleManager_ShouldReturnsDataWith200()
         {
-            var client = _factory.CreateClient().WithRole("Manager");
+            using var client = _factory.CreateClient().WithRole("Manager");
 
             const string intakeId = "11111111-1111-1111-1111-111111111111";
 
@@ -114,7 +117,7 @@ namespace GatewayService.IntegrationTests
 
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
 
-            var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             var item = document?.Deserialize<List<IntakeStatusResponse>>(JsonSerializerOptions.Web)?.Single();
 
             Assert.NotNull(item?.Category);
@@ -126,9 +129,9 @@ namespace GatewayService.IntegrationTests
         }
 
         [Fact]
-        public async Task IntakeResolve_WithAnonimousAccess_ShouldReturns401()
+        public async Task IntakeResolve_WithAnonymousAccess_ShouldReturns401()
         {
-            var client = _factory.CreateClient();
+            using var client = _factory.CreateClient();
 
             const string intakeId = "11111111-1111-1111-1111-111111111111";
             var resolveRequest = new ResolveIntakeRequest(true, "Задача");
@@ -141,7 +144,7 @@ namespace GatewayService.IntegrationTests
         [Fact]
         public async Task IntakeResolve_WithRoleUser_ShouldReturns403()
         {
-            var client = _factory.CreateClient().WithRole("User");
+            using var client = _factory.CreateClient().WithRole("User");
 
             const string intakeId = "11111111-1111-1111-1111-111111111111";
             var resolveRequest = new ResolveIntakeRequest(true, "Задача");
@@ -152,9 +155,9 @@ namespace GatewayService.IntegrationTests
         }
 
         [Fact]
-        public async Task IntakeResolve_WithRoleManager_ShouldReturns200()
+        public async Task IntakeResolve_WithRoleManager_ShouldReturns202()
         {
-            var client = _factory.CreateClient().WithRole("Manager");
+            using var client = _factory.CreateClient().WithRole("Manager");
 
             const string category = "Задача";
             const string intakeId = "11111111-1111-1111-1111-111111111111";
@@ -165,21 +168,36 @@ namespace GatewayService.IntegrationTests
 
             Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
 
-            var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
 
             Assert.Equal(intakeId, document.RootElement.GetProperty("intakeId").GetString());
             Assert.Equal(category, document.RootElement.GetProperty("category").GetString());
             Assert.Equal("PendingClassification", document.RootElement.GetProperty("status").GetString());
+
+            using var scope = _factory.Services.CreateScope();
+            using var dbContext = scope.ServiceProvider.GetRequiredService<GatewayDbContext>();
+            Assert.Single(dbContext.OutboxMessages);
         }
 
         public async Task DisposeAsync()
         {
-            await Task.CompletedTask;
+            using var scope = _factory.Services.CreateScope();
+            var dbContext = scope.ServiceProvider.GetRequiredService<GatewayDbContext>();
+
+            await dbContext.IntakeRequests.ExecuteDeleteAsync();
+            await dbContext.OutboxMessages.ExecuteDeleteAsync();
         }
 
         public async Task InitializeAsync()
         {
-            _factory.Se
+            using var scope = _factory.Services.CreateScope();
+            var dbContext = scope.ServiceProvider.GetRequiredService<GatewayDbContext>();
+
+            IntakeRequest intakeRequest = new(Guid.Parse("11111111-1111-1111-1111-111111111111"), "testText", DateTime.UtcNow, Guid.CreateVersion7().ToString());
+            intakeRequest.MarkAsCreated("Задача", 1.0, Guid.CreateVersion7());
+            intakeRequest.MarkAsManualReview("Задача", 1.0);
+            dbContext.IntakeRequests.Add(intakeRequest);
+            await dbContext.SaveChangesAsync();
         }
     }
 }

@@ -16,7 +16,7 @@ public sealed class IntakePipelineTests : IClassFixture<GatewayWebApplicationFac
     public IntakePipelineTests(GatewayWebApplicationFactory factory)
     {
         _factory = factory;
-        _client = factory.CreateClient();
+        _client = factory.CreateClient().WithRole("Manager");
     }
 
     // Перед каждым тестом очищаем WireMock и таблицы БД для полной изоляции
