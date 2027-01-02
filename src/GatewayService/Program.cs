@@ -411,7 +411,28 @@ namespace WebApplication4
                     Status = intake.Status.ToString(),
                     Category = finalCategory
                 });
-            });
+            }).RequireAuthorization("ManagerOnly");
+
+            app.MapDelete("/admin/idempotency/expired", async (
+                GatewayDbContext db,
+                int olderThanHours = 24,
+                CancellationToken ct = default) =>
+            {
+                var cutoff = DateTime.UtcNow.AddHours(-olderThanHours);
+
+                var cleanedCount = await db.IntakeRequests
+                    .Where(x => x.IdempotencyKey != null
+                                && x.CreatedAtUtc < cutoff
+                                && x.Status != IntakeStatus.PendingClassification)
+                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.IdempotencyKey, (string?)null), ct);
+
+                return Results.Ok(new
+                {
+                    CleanedCount = cleanedCount,
+                    CutoffUtc = cutoff
+                });
+            })
+                .RequireAuthorization("SystemCleanupOnly");
 
             // Configure the HTTP request pipeline.
             if (app.Environment.IsDevelopment())

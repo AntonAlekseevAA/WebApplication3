@@ -76,6 +76,9 @@ namespace WebApplication3
                 configuration.ReadFrom.Configuration(context.Configuration);
             });
 
+            builder.Services.AddHttpClient();
+            builder.Services.AddHostedService<OrderService.BackgroundJobs.IdempotencyCleanupJob>();
+
             var app = builder.Build();
 
             app.UseSerilogRequestLogging();
